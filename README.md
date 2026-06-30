@@ -1,21 +1,36 @@
 # Agnes Video Studio
 
-Tauri desktop app for generating Agnes-compatible videos from a prompt. The UI is a Next.js static-export renderer, and Rust owns local settings plus all Agnes API calls.
+Agnes Video Studio is a desktop app for AI video generation and creative asset workflows. It provides a focused text-to-video workspace where users can write prompts, tune render settings, save provider configuration, submit generation jobs, and preview the returned video.
 
-## What It Does
+The app is built with a Vite + React renderer and a Tauri/Rust desktop shell. The React UI owns the studio workflow, while Rust owns local configuration storage and the Agnes-compatible API boundary.
 
-- Opens a native desktop window through Tauri.
-- Lets you configure API key, base URL, and model name.
-- Submits text-to-video tasks to an Agnes-compatible `/v1/videos` endpoint.
-- Polls `/agnesapi?video_id=...` until completion.
-- Shows the generated video URL and an embedded video preview.
+## Features
+
+- Native desktop window powered by Tauri.
+- Text-to-video prompt workspace with preview-first layout.
+- Provider settings for API key, base URL, and model name.
+- Agnes-compatible task creation through `/v1/videos`.
+- Result polling through `/agnesapi?video_id=...`.
+- Generated video preview inside the app.
+- Custom app icon and in-app brand logo.
+
+## Tech Stack
+
+- React 19
+- Vite
+- TypeScript
+- Tailwind CSS
+- Tauri 2
+- Rust
 
 ## Project Structure
 
 ```text
-src/              Next.js renderer source
-src-tauri/        Tauri Rust desktop package
+src/              React renderer source
+src/assets/       Renderer image assets
+src-tauri/        Tauri desktop package
 src-tauri/src/    Tauri commands and Agnes API boundary
+src-tauri/icons/  Desktop app icon assets
 ```
 
 ## Default Provider
@@ -38,7 +53,7 @@ npm install
 npm run dev
 ```
 
-This starts the Next dev server through Tauri's `beforeDevCommand`, then opens the desktop app.
+This starts the Vite dev server through Tauri's `beforeDevCommand`, then opens the desktop app.
 
 ## Build
 
@@ -46,16 +61,13 @@ This starts the Next dev server through Tauri's `beforeDevCommand`, then opens t
 npm run build
 ```
 
-Tauri runs `npm run build:next`, reads the static Next export from `out/`, and builds the desktop bundle.
+Tauri runs `npm run build:vite`, reads the static renderer output from `dist/`, and builds the desktop bundle.
 
 ## Validate
 
 ```bash
-npm run build:next
 npm run typecheck
-cd src-tauri && cargo fmt --check
-cd src-tauri && cargo test
-cd src-tauri && cargo check
+npm run build
 ```
 
 ## Configuration Storage
@@ -66,4 +78,4 @@ Clicking `保存配置` writes settings to:
 ~/Library/Application Support/agnes-video-studio/config.json
 ```
 
-The API key is stored as local plaintext in that file. Do not commit it, share it, or reuse a test key after exposing it in chat.
+The API key is stored as local plaintext in that file. Do not commit it, share it, or reuse a test key after exposing it.
