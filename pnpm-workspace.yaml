@@ -1,0 +1,5 @@
+allowBuilds:
+  sharp: false
+minimumReleaseAgeExclude:
+  - react-router-dom@7.18.1
+  - react-router@7.18.1
