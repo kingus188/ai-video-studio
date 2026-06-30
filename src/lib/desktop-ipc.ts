@@ -6,7 +6,10 @@
  */
 
 import { invoke } from "@tauri-apps/api/core";
-import type { GenerateVideoInput, ProviderConfig, VideoGenerationResult, VideoRunRecord } from "@/types/agnes";
+import { listen } from "@tauri-apps/api/event";
+import type { GenerateVideoInput, ProviderConfig, StatusPayload, VideoGenerationResult, VideoRunRecord } from "@/types/agnes";
+
+const GENERATION_STATUS_EVENT = "agnes://status";
 
 /** Loads provider settings persisted by the Rust desktop command boundary. */
 export function loadProviderConfig(): Promise<ProviderConfig> {
@@ -21,6 +24,11 @@ export function saveProviderConfig(config: ProviderConfig): Promise<ProviderConf
 /** Starts generation through Rust and resolves when Agnes returns a final result. */
 export function generateAgnesVideo(input: GenerateVideoInput): Promise<VideoGenerationResult> {
   return invoke<VideoGenerationResult>("generate_agnes_video", { input });
+}
+
+/** Listens to provider lifecycle updates emitted while Rust creates and polls a task. */
+export function listenGenerationStatus(onStatus: (payload: StatusPayload) => void): Promise<() => void> {
+  return listen<StatusPayload>(GENERATION_STATUS_EVENT, (event) => onStatus(event.payload));
 }
 
 /** Lists persisted generation runs through the Rust SQLite owner. */

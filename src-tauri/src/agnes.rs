@@ -142,14 +142,18 @@ pub fn save_config(config: &ProviderConfig) -> Result<()> {
 }
 
 /// Creates an Agnes video task and polls until a final state is reached.
-pub fn generate_video(input: GenerateVideoInput) -> Result<VideoGenerationResult> {
+pub fn generate_video<F>(input: GenerateVideoInput, report_status: F) -> Result<VideoGenerationResult>
+where
+    F: Fn(&str),
+{
     validate_input(&input)?;
+    report_status("正在创建 Agnes 视频任务");
 
     let run_store = RunStore::open_default()?;
     run_store.initialize_schema()?;
     let run_uid = run_store.insert_running(&NewVideoRun::from(&input))?;
 
-    let result = generate_video_with_history(&input, &run_store, &run_uid);
+    let result = generate_video_with_history(&input, &run_store, &run_uid, &report_status);
     if let Err(error) = &result {
         run_store
             .mark_failed(&run_uid, &error.to_string())
@@ -164,6 +168,7 @@ fn generate_video_with_history(
     input: &GenerateVideoInput,
     run_store: &RunStore,
     run_uid: &str,
+    report_status: &impl Fn(&str),
 ) -> Result<VideoGenerationResult> {
     let client = Client::builder()
         .timeout(Duration::from_secs(60))
@@ -172,8 +177,9 @@ fn generate_video_with_history(
 
     let task = create_video_task(&client, input)?;
     run_store.mark_submitted(run_uid, &task.task_id, &task.video_identifier())?;
+    report_status("Agnes 已接受任务，正在等待生成结果");
 
-    let result = poll_video_result(&client, &input.config, task)?;
+    let result = poll_video_result(&client, &input.config, task, report_status)?;
     run_store.mark_completed(run_uid, result.video_url.as_deref().unwrap_or(""))?;
 
     Ok(result)
@@ -235,6 +241,7 @@ fn poll_video_result(
     client: &Client,
     config: &ProviderConfig,
     task: CreateVideoResponse,
+    report_status: &impl Fn(&str),
 ) -> Result<VideoGenerationResult> {
     let video_id = task.video_identifier();
     if video_id.trim().is_empty() {
@@ -281,6 +288,7 @@ fn poll_video_result(
             }
             _ => {
                 let progress = result.progress.unwrap_or(0);
+                report_status(&format!("Agnes 视频生成中：{}（{}%）", result.status, progress));
                 eprintln!("Agnes video status: {} ({}%)", result.status, progress);
                 std::thread::sleep(POLL_INTERVAL);
             }

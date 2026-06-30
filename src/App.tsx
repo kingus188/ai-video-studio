@@ -22,7 +22,7 @@ import { PlainTextPlugin } from "@lexical/react/LexicalPlainTextPlugin";
 import { useEffect, useState, type ReactNode } from "react";
 import { useIntl } from "react-intl";
 import agnesIconUrl from "@/assets/agnes-ai-video-icon.png";
-import { generateAgnesVideo, listVideoRuns, loadProviderConfig, saveProviderConfig } from "@/lib/desktop-ipc";
+import { generateAgnesVideo, listVideoRuns, listenGenerationStatus, loadProviderConfig, saveProviderConfig } from "@/lib/desktop-ipc";
 import {
   aspectRatioLabel,
   aspectRatios,
@@ -41,6 +41,21 @@ const DEFAULT_CONFIG: ProviderConfig = {
   model: "agnes-video-v2.0",
 };
 
+const PROVIDER_PRESETS = [
+  {
+    id: "agnes-api-hub",
+    label: "Agnes API Hub",
+    base_url: DEFAULT_CONFIG.base_url,
+    model: DEFAULT_CONFIG.model,
+  },
+  {
+    id: "custom-compatible",
+    label: "自定义兼容接口",
+    base_url: "",
+    model: "",
+  },
+] as const;
+
 const DEFAULT_PROMPT =
   "一艘小红色纸船轻轻漂浮在清澈的池塘上，清晨的柔和光线，水面泛起细微涟漪，极简自然运动。";
 
@@ -55,6 +70,8 @@ const PROMPT_CHIPS = [
 type StatusTone = "info" | "ok" | "error";
 type ActiveView = "studio" | "history";
 type HistoryFilter = "all" | "completed" | "failed" | "running";
+type ProviderPresetId = (typeof PROVIDER_PRESETS)[number]["id"];
+type SaveConfigStatus = "idle" | "saving" | "saved" | "error";
 
 /** Renders the routed Text to Video screen. */
 export function App() {
@@ -87,6 +104,30 @@ export function App() {
     }
   }, [providerQuery.data]);
 
+  useEffect(() => {
+    let mounted = true;
+    let unlisten: (() => void) | undefined;
+
+    listenGenerationStatus((payload) => {
+      if (mounted && payload.message.trim()) {
+        setStatus({ text: payload.message, tone: "info" });
+      }
+    })
+      .then((cleanup) => {
+        unlisten = cleanup;
+      })
+      .catch((error) => {
+        if (!isTauriPreviewUnavailable(error)) {
+          console.warn("Failed to listen for Agnes status events", error);
+        }
+      });
+
+    return () => {
+      mounted = false;
+      unlisten?.();
+    };
+  }, []);
+
   const runHistoryQuery = useQuery({
     queryKey: ["video-runs", 100],
     queryFn: async () => {
@@ -113,10 +154,14 @@ export function App() {
     },
   });
 
+  const saveConfigStatus: SaveConfigStatus = saveMutation.isPending ? "saving" : saveMutation.isError ? "error" : saveMutation.isSuccess ? "saved" : "idle";
+  const saveConfigError = saveMutation.isError ? errorMessage(saveMutation.error) : "";
+
   const generateMutation = useMutation({
     mutationFn: generateAgnesVideo,
     onMutate: () => {
-      setStatus({ text: "任务提交中", tone: "info" });
+      setResult(null);
+      setStatus({ text: "正在创建 Agnes 视频任务", tone: "info" });
     },
     onSuccess: (generatedResult) => {
       setStatus({ text: "生成完成", tone: "ok" });
@@ -149,6 +194,15 @@ export function App() {
     };
 
     generateMutation.mutate(input);
+  }
+
+  /** Updates provider fields and clears stale save feedback after user edits. */
+  function handleConfigChange(field: keyof ProviderConfig, value: string) {
+    if (!saveMutation.isPending) {
+      saveMutation.reset();
+    }
+
+    setConfig((current) => ({ ...current, [field]: value }));
   }
 
   /** Applies a selected history record to the visible preview or status area. */
@@ -194,9 +248,11 @@ export function App() {
                 status={status}
                 recentRuns={recentRuns}
                 isRefreshing={runHistoryQuery.isFetching}
+                saveStatus={saveConfigStatus}
+                saveError={saveConfigError}
                 currentAspectRatio={currentAspectRatio}
                 frameCount={currentFrameCount}
-                onConfigChange={(field, value) => setConfig((current) => ({ ...current, [field]: value }))}
+                onConfigChange={handleConfigChange}
                 onSaveConfig={() => saveMutation.mutate(gatherConfig(config))}
                 onRefreshHistory={() => runHistoryQuery.refetch()}
                 onRunSelect={handleRunSelect}
@@ -216,7 +272,7 @@ export function App() {
         {activeView === "studio" ? (
           <div className="grid min-h-0 gap-4 xl:grid-rows-[minmax(360px,1fr)_auto] xl:gap-5">
             <motion.section
-              className="panel-surface min-h-[320px] p-3 sm:min-h-[400px] xl:min-h-0"
+              className="workspace-surface min-h-[320px] p-3 sm:min-h-[400px] xl:min-h-0"
               aria-label="视频预览"
               initial={{ opacity: 0, y: 8 }}
               animate={{ opacity: 1, y: 0 }}
@@ -253,9 +309,11 @@ export function App() {
         status={status}
         recentRuns={recentRuns}
         isRefreshing={runHistoryQuery.isFetching}
+        saveStatus={saveConfigStatus}
+        saveError={saveConfigError}
         currentAspectRatio={currentAspectRatio}
         frameCount={currentFrameCount}
-        onConfigChange={(field, value) => setConfig((current) => ({ ...current, [field]: value }))}
+        onConfigChange={handleConfigChange}
         onSaveConfig={() => saveMutation.mutate(gatherConfig(config))}
         onRefreshHistory={() => runHistoryQuery.refetch()}
         onRunSelect={handleRunSelect}
@@ -448,7 +506,7 @@ function PromptDock({ prompt, promptLength, isGenerating, onPromptChange, onGene
   const intl = useIntl();
 
   return (
-    <section className="panel-surface relative z-10 grid gap-4 p-4">
+    <section className="workspace-surface relative z-10 grid gap-4 p-4">
       <div className="flex items-center justify-between gap-4">
         <div>
           <h2 className="m-0 text-lg font-bold text-agnes-strong">创意描述</h2>
@@ -534,6 +592,8 @@ interface InspectorProps {
   status: { text: string; tone: StatusTone };
   recentRuns: VideoRunRecord[];
   isRefreshing: boolean;
+  saveStatus: SaveConfigStatus;
+  saveError: string;
   currentAspectRatio: string;
   frameCount: number;
   onConfigChange: (field: keyof ProviderConfig, value: string) => void;
@@ -549,6 +609,8 @@ function Inspector({
   status,
   recentRuns,
   isRefreshing,
+  saveStatus,
+  saveError,
   currentAspectRatio,
   frameCount,
   onConfigChange,
@@ -562,10 +624,10 @@ function Inspector({
     <aside className={`col-start-3 grid min-h-0 grid-rows-[auto_auto_minmax(0,1fr)] gap-4 border-l border-agnes-line bg-agnes-rail/90 p-4 pt-7 ${className}`}>
       <div className="flex min-h-10 items-center justify-between">
         <h2 className="m-0 text-lg font-bold text-agnes-strong">渲染设置</h2>
-        <SettingsDialog config={config} onConfigChange={onConfigChange} onSaveConfig={onSaveConfig} />
+        <SettingsDialog config={config} saveStatus={saveStatus} saveError={saveError} onConfigChange={onConfigChange} onSaveConfig={onSaveConfig} />
       </div>
 
-      <section className="panel-surface grid gap-4 p-4">
+      <section className="workspace-surface grid gap-4 p-4">
         <SettingBlock label="画幅" value={`${currentAspectRatio}（横屏）`}>
           <SegmentedControl
             options={aspectRatios.map((ratio) => ratio.label)}
@@ -621,7 +683,7 @@ function TaskActivityPanel({
   const statusColor = status.tone === "error" ? "text-red-300" : status.tone === "ok" ? "text-emerald-300" : "text-amber-300";
 
   return (
-    <section className="panel-surface grid min-h-0 grid-rows-[auto_auto_minmax(0,1fr)] gap-4 p-4">
+    <section className="workspace-surface grid min-h-0 grid-rows-[auto_auto_minmax(0,1fr)] gap-4 p-4">
       <div className="flex items-center justify-between gap-3">
         <h3 className="m-0 text-lg font-bold text-agnes-strong">任务状态</h3>
         <button type="button" className="control-button min-h-8 px-3 text-xs" onClick={onRefreshHistory}>
@@ -703,7 +765,7 @@ function HistoryView({
   ];
 
   return (
-    <section className="panel-surface grid min-h-[520px] grid-rows-[auto_minmax(0,1fr)] gap-4 p-4 xl:min-h-0" aria-label="历史记录列表">
+    <section className="workspace-surface grid min-h-[520px] grid-rows-[auto_minmax(0,1fr)] gap-4 p-4 xl:min-h-0" aria-label="历史记录列表">
       <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
         <div className="flex flex-wrap gap-2">
           {filters.map((item) => (
@@ -819,14 +881,35 @@ function ModelSelect({ value, onChange }: { value: string; onChange: (value: str
 /** Renders a Radix Dialog for credentials and advanced settings. */
 function SettingsDialog({
   config,
+  saveStatus,
+  saveError,
   onConfigChange,
   onSaveConfig,
 }: {
   config: ProviderConfig;
+  saveStatus: SaveConfigStatus;
+  saveError: string;
   onConfigChange: (field: keyof ProviderConfig, value: string) => void;
   onSaveConfig: () => void;
 }) {
   const studio = useStore(studioStore);
+  const providerPreset = providerPresetId(config);
+  const saveFeedback = saveConfigFeedback(saveStatus, saveError);
+
+  /** Applies a provider preset without changing credentials or custom endpoints. */
+  function handleProviderChange(value: ProviderPresetId) {
+    if (value === "custom-compatible") {
+      return;
+    }
+
+    const preset = PROVIDER_PRESETS.find((item) => item.id === value);
+    if (!preset) {
+      return;
+    }
+
+    onConfigChange("base_url", preset.base_url);
+    onConfigChange("model", preset.model);
+  }
 
   return (
     <Dialog.Root>
@@ -845,6 +928,7 @@ function SettingsDialog({
             </div>
             <Dialog.Close className="control-button min-h-8 px-3 text-xs">关闭</Dialog.Close>
           </div>
+          <ProviderSelect value={providerPreset} onChange={handleProviderChange} />
           <FormField label="API Key" value={config.api_key} type="password" onChange={(value) => onConfigChange("api_key", value)} />
           <FormField label="Base URL" value={config.base_url} type="url" onChange={(value) => onConfigChange("base_url", value)} />
           <FormField label="Model" value={config.model} onChange={(value) => onConfigChange("model", value)} />
@@ -856,12 +940,48 @@ function SettingsDialog({
               onChange={(event) => updateStudioState({ negativePrompt: event.target.value })}
             />
           </label>
-          <button type="button" className="ml-auto min-h-12 min-w-40 rounded-agnes bg-gradient-to-br from-agnes-cyan via-agnes-blue to-agnes-violet font-extrabold text-white" onClick={onSaveConfig}>
-            保存配置
-          </button>
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <p className={`m-0 min-h-6 text-sm ${saveFeedback.className}`} aria-live="polite">
+              {saveFeedback.text}
+            </p>
+            <button
+              type="button"
+              className="min-h-12 min-w-40 rounded-agnes bg-gradient-to-br from-agnes-cyan via-agnes-blue to-agnes-violet font-extrabold text-white disabled:cursor-not-allowed disabled:opacity-55"
+              disabled={saveStatus === "saving"}
+              onClick={onSaveConfig}
+            >
+              {saveFeedback.buttonLabel}
+            </button>
+          </div>
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>
+  );
+}
+
+/** Renders the provider preset selector while keeping Base URL as the persisted source of truth. */
+function ProviderSelect({ value, onChange }: { value: ProviderPresetId; onChange: (value: ProviderPresetId) => void }) {
+  return (
+    <label className="grid gap-2 text-sm text-agnes-muted">
+      供应商
+      <Select.Root value={value} onValueChange={(nextValue) => onChange(nextValue as ProviderPresetId)}>
+        <Select.Trigger className="flex min-h-10 items-center justify-between rounded-md border border-agnes-line bg-black/25 px-3 text-left text-agnes-ink">
+          <Select.Value />
+          <Select.Icon>⌄</Select.Icon>
+        </Select.Trigger>
+        <Select.Portal>
+          <Select.Content className="z-50 rounded-agnes border border-agnes-line bg-agnes-raised p-1 text-agnes-ink shadow-agnes">
+            <Select.Viewport>
+              {PROVIDER_PRESETS.map((provider) => (
+                <Select.Item className="cursor-pointer rounded-md px-3 py-2 text-sm outline-none hover:bg-agnes-soft" value={provider.id} key={provider.id}>
+                  <Select.ItemText>{provider.label}</Select.ItemText>
+                </Select.Item>
+              ))}
+            </Select.Viewport>
+          </Select.Content>
+        </Select.Portal>
+      </Select.Root>
+    </label>
   );
 }
 
@@ -909,6 +1029,27 @@ function gatherConfig(config: ProviderConfig): ProviderConfig {
     base_url: config.base_url.trim(),
     model: config.model.trim(),
   };
+}
+
+/** Derives the selected provider from persisted endpoint fields without storing duplicate state. */
+function providerPresetId(config: ProviderConfig): ProviderPresetId {
+  const matchedPreset = PROVIDER_PRESETS.find((provider) => provider.base_url === config.base_url && provider.model === config.model);
+  return matchedPreset?.id ?? "custom-compatible";
+}
+
+/** Maps config-save lifecycle into visible dialog copy. */
+function saveConfigFeedback(status: SaveConfigStatus, error: string): { buttonLabel: string; className: string; text: string } {
+  if (status === "saving") {
+    return { buttonLabel: "保存中", className: "text-agnes-muted", text: "正在保存配置..." };
+  }
+  if (status === "saved") {
+    return { buttonLabel: "已保存", className: "text-emerald-300", text: "配置已保存" };
+  }
+  if (status === "error") {
+    return { buttonLabel: "重新保存", className: "text-red-300", text: error || "保存失败，请检查配置后重试" };
+  }
+
+  return { buttonLabel: "保存配置", className: "text-agnes-muted", text: "" };
 }
 
 /** Converts form-like values into integers without leaking NaN through IPC. */
