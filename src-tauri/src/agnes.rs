@@ -15,6 +15,8 @@ use reqwest::blocking::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::runs::{NewVideoRun, RunStore};
+
 const DEFAULT_BASE_URL: &str = "https://apihub.agnes-ai.com";
 const DEFAULT_MODEL: &str = "agnes-video-v2.0";
 const POLL_INTERVAL: Duration = Duration::from_secs(5);
@@ -75,6 +77,17 @@ struct CreateVideoResponse {
     seconds: Option<String>,
 }
 
+impl CreateVideoResponse {
+    /// Returns the provider video id field used by the polling endpoint.
+    fn video_identifier(&self) -> String {
+        if self.video_id.trim().is_empty() {
+            self.id.clone()
+        } else {
+            self.video_id.clone()
+        }
+    }
+}
+
 #[derive(Debug, Deserialize)]
 struct RetrieveVideoResponse {
     #[serde(default)]
@@ -132,13 +145,38 @@ pub fn save_config(config: &ProviderConfig) -> Result<()> {
 pub fn generate_video(input: GenerateVideoInput) -> Result<VideoGenerationResult> {
     validate_input(&input)?;
 
+    let run_store = RunStore::open_default()?;
+    run_store.initialize_schema()?;
+    let run_uid = run_store.insert_running(&NewVideoRun::from(&input))?;
+
+    let result = generate_video_with_history(&input, &run_store, &run_uid);
+    if let Err(error) = &result {
+        run_store
+            .mark_failed(&run_uid, &error.to_string())
+            .context("Failed to persist failed video run")?;
+    }
+
+    result
+}
+
+/// Runs the provider task lifecycle after history has recorded the started run.
+fn generate_video_with_history(
+    input: &GenerateVideoInput,
+    run_store: &RunStore,
+    run_uid: &str,
+) -> Result<VideoGenerationResult> {
     let client = Client::builder()
         .timeout(Duration::from_secs(60))
         .build()
         .context("Failed to build HTTP client")?;
 
-    let task = create_video_task(&client, &input)?;
-    poll_video_result(&client, &input.config, task)
+    let task = create_video_task(&client, input)?;
+    run_store.mark_submitted(run_uid, &task.task_id, &task.video_identifier())?;
+
+    let result = poll_video_result(&client, &input.config, task)?;
+    run_store.mark_completed(run_uid, result.video_url.as_deref().unwrap_or(""))?;
+
+    Ok(result)
 }
 
 /// Validates user-controlled request data before any network call is made.
@@ -198,11 +236,7 @@ fn poll_video_result(
     config: &ProviderConfig,
     task: CreateVideoResponse,
 ) -> Result<VideoGenerationResult> {
-    let video_id = if task.video_id.trim().is_empty() {
-        task.id.clone()
-    } else {
-        task.video_id.clone()
-    };
+    let video_id = task.video_identifier();
     if video_id.trim().is_empty() {
         return Err(anyhow!("Agnes response did not include a video_id"));
     }
@@ -275,6 +309,22 @@ fn parse_response<T: for<'de> Deserialize<'de>>(
 /// Removes trailing slashes so endpoint construction stays predictable.
 fn normalized_base_url(url: &str) -> String {
     url.trim().trim_end_matches('/').to_string()
+}
+
+impl From<&GenerateVideoInput> for NewVideoRun {
+    /// Copies safe, displayable generation metadata into the run-history shape.
+    fn from(input: &GenerateVideoInput) -> Self {
+        Self {
+            prompt: input.prompt.trim().to_string(),
+            negative_prompt: input.negative_prompt.trim().to_string(),
+            model: input.config.model.trim().to_string(),
+            base_url: normalized_base_url(&input.config.base_url),
+            width: input.width,
+            height: input.height,
+            num_frames: input.num_frames,
+            frame_rate: input.frame_rate,
+        }
+    }
 }
 
 #[cfg(test)]

@@ -4,8 +4,10 @@
 //! Agnes network calls and local provider storage stay delegated to `agnes.rs`.
 
 mod agnes;
+mod runs;
 
 use agnes::{GenerateVideoInput, ProviderConfig, VideoGenerationResult};
+use runs::VideoRunRecord;
 
 /// Loads saved provider settings for the renderer during startup.
 #[tauri::command]
@@ -30,13 +32,27 @@ async fn generate_agnes_video(input: GenerateVideoInput) -> Result<VideoGenerati
         .map_err(|error| error.to_string())
 }
 
+/// Lists persisted video generation runs for recent and full history views.
+#[tauri::command]
+async fn list_video_runs(limit: Option<u32>) -> Result<Vec<VideoRunRecord>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let store = runs::RunStore::open_default()?;
+        store.initialize_schema()?;
+        store.list_video_runs(limit.unwrap_or(100))
+    })
+    .await
+    .map_err(|error| error.to_string())?
+    .map_err(|error| error.to_string())
+}
+
 /// Builds and runs the Tauri application with the renderer command surface.
 pub fn run() {
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
             load_provider_config,
             save_provider_config,
-            generate_agnes_video
+            generate_agnes_video,
+            list_video_runs
         ])
         .run(tauri::generate_context!())
         .expect("failed to run Agnes Video Studio");

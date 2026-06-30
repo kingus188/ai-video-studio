@@ -33,6 +33,28 @@ export interface VideoGenerationResult {
   video_url?: string | null;
 }
 
+/** Persisted run-history record returned by the Rust SQLite boundary. */
+export interface VideoRunRecord {
+  run_uid: string;
+  status: "running" | "completed" | "failed" | "queued" | "cancelled" | string;
+  prompt: string;
+  negative_prompt: string;
+  model: string;
+  base_url: string;
+  width: number;
+  height: number;
+  num_frames: number;
+  frame_rate: number;
+  task_id?: string | null;
+  video_id?: string | null;
+  video_url?: string | null;
+  error_message?: string | null;
+  created_at: string;
+  started_at: string;
+  completed_at?: string | null;
+  updated_at: string;
+}
+
 /** Status-only event payload emitted while Rust works in the background. */
 export interface StatusPayload {
   message: string;

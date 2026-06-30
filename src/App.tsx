@@ -22,7 +22,7 @@ import { PlainTextPlugin } from "@lexical/react/LexicalPlainTextPlugin";
 import { useEffect, useState, type ReactNode } from "react";
 import { useIntl } from "react-intl";
 import agnesIconUrl from "@/assets/agnes-ai-video-icon.png";
-import { generateAgnesVideo, loadProviderConfig, saveProviderConfig } from "@/lib/desktop-ipc";
+import { generateAgnesVideo, listVideoRuns, loadProviderConfig, saveProviderConfig } from "@/lib/desktop-ipc";
 import {
   aspectRatioLabel,
   aspectRatios,
@@ -33,7 +33,7 @@ import {
   studioStore,
   updateStudioState,
 } from "@/state/studio-store";
-import type { GenerateVideoInput, ProviderConfig, VideoGenerationResult } from "@/types/agnes";
+import type { GenerateVideoInput, ProviderConfig, VideoGenerationResult, VideoRunRecord } from "@/types/agnes";
 
 const DEFAULT_CONFIG: ProviderConfig = {
   api_key: "",
@@ -53,13 +53,8 @@ const PROMPT_CHIPS = [
 ] as const;
 
 type StatusTone = "info" | "ok" | "error";
-
-interface LogEntry {
-  id: number;
-  time: string;
-  text: string;
-  tone: StatusTone;
-}
+type ActiveView = "studio" | "history";
+type HistoryFilter = "all" | "completed" | "failed" | "running";
 
 /** Renders the routed Text to Video screen. */
 export function App() {
@@ -69,7 +64,8 @@ export function App() {
   const [prompt, setPrompt] = useState(DEFAULT_PROMPT);
   const [result, setResult] = useState<VideoGenerationResult | null>(null);
   const [status, setStatus] = useState<{ text: string; tone: StatusTone }>({ text: "就绪", tone: "ok" });
-  const [logs, setLogs] = useState<LogEntry[]>([]);
+  const [activeView, setActiveView] = useState<ActiveView>("studio");
+  const [historyFilter, setHistoryFilter] = useState<HistoryFilter>("all");
 
   const providerQuery = useQuery({
     queryKey: ["provider-config"],
@@ -91,17 +87,29 @@ export function App() {
     }
   }, [providerQuery.data]);
 
+  const runHistoryQuery = useQuery({
+    queryKey: ["video-runs", 100],
+    queryFn: async () => {
+      try {
+        return await listVideoRuns(100);
+      } catch (error) {
+        if (isTauriPreviewUnavailable(error)) {
+          return [];
+        }
+        throw error;
+      }
+    },
+  });
+
   const saveMutation = useMutation({
     mutationFn: saveProviderConfig,
     onSuccess: (savedConfig) => {
       setConfig(savedConfig);
       setStatus({ text: "配置已保存", tone: "ok" });
-      addLog("模型与连接配置已保存", "ok");
     },
     onError: (error) => {
       const text = errorMessage(error);
       setStatus({ text, tone: "error" });
-      addLog(text, "error");
     },
   });
 
@@ -109,35 +117,24 @@ export function App() {
     mutationFn: generateAgnesVideo,
     onMutate: () => {
       setStatus({ text: "任务提交中", tone: "info" });
-      addLog("文本生成视频任务已创建", "info");
     },
     onSuccess: (generatedResult) => {
       setStatus({ text: "生成完成", tone: "ok" });
-      addLog("视频生成完成，可在预览舞台查看", "ok");
       setResult(generatedResult);
     },
     onError: (error) => {
       const text = errorMessage(error);
       setStatus({ text, tone: "error" });
-      addLog(text, "error");
+    },
+    onSettled: () => {
+      runHistoryQuery.refetch();
     },
   });
 
   const currentAspectRatio = aspectRatioLabel(studio);
   const currentFrameCount = frameCount(studio);
-
-  /** Appends an event to the run log shown in the right inspector. */
-  function addLog(text: string, tone: StatusTone = "info") {
-    setLogs((current) => [
-      {
-        id: Date.now() + Math.random(),
-        time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
-        text,
-        tone,
-      },
-      ...current,
-    ]);
-  }
+  const runRecords = runHistoryQuery.data ?? [];
+  const recentRuns = runRecords.slice(0, 5);
 
   /** Starts generation using the current prompt, settings, and provider config. */
   function handleGenerate() {
@@ -154,73 +151,114 @@ export function App() {
     generateMutation.mutate(input);
   }
 
+  /** Applies a selected history record to the visible preview or status area. */
+  function handleRunSelect(record: VideoRunRecord) {
+    if (record.status === "completed" && record.video_url) {
+      setResult({
+        status: record.status,
+        video_id: record.video_id ?? "",
+        task_id: record.task_id ?? "",
+        video_url: record.video_url,
+      });
+      setStatus({ text: "已载入历史视频", tone: "ok" });
+      setActiveView("studio");
+      return;
+    }
+
+    if (record.status === "failed") {
+      setStatus({ text: record.error_message || "任务失败，未返回错误详情", tone: "error" });
+      return;
+    }
+
+    setStatus({ text: "该历史记录暂无可预览视频", tone: "info" });
+  }
+
   return (
     <main className="grid h-dvh grid-cols-1 overflow-y-auto overflow-x-hidden bg-agnes-canvas/90 text-agnes-ink xl:h-screen xl:min-h-[760px] xl:grid-cols-[292px_minmax(640px,1fr)_332px] xl:overflow-hidden">
-      <StudioRail className="hidden xl:grid" />
+      <StudioRail className="hidden xl:grid" activeView={activeView} historyCount={runRecords.length} onViewChange={setActiveView} />
 
       <section className="grid min-h-0 grid-rows-[auto_auto] gap-4 px-4 py-5 md:px-6 md:py-7 xl:grid-rows-[auto_minmax(0,1fr)] xl:gap-5" aria-label="文本生成视频工作台">
         <header className="flex flex-col gap-4 md:flex-row md:items-start md:justify-between md:gap-5">
           <div>
-            <h1 className="text-2xl font-extrabold text-agnes-strong sm:text-3xl">{intl.formatMessage({ id: "workflow.textToVideo" })}</h1>
-            <p className="mt-1 text-sm text-agnes-muted">{intl.formatMessage({ id: "workflow.subtitle" })}</p>
+            <h1 className="text-2xl font-extrabold text-agnes-strong sm:text-3xl">{activeView === "history" ? "历史记录" : intl.formatMessage({ id: "workflow.textToVideo" })}</h1>
+            <p className="mt-1 text-sm text-agnes-muted">{activeView === "history" ? "查看最近和历史生成任务" : intl.formatMessage({ id: "workflow.subtitle" })}</p>
           </div>
           <div className="flex flex-wrap gap-3">
             <ResponsivePanelDialog label="菜单" title="导航菜单" side="left">
-              <StudioRail className="h-full border-r-0" />
+              <StudioRail className="h-full border-r-0" activeView={activeView} historyCount={runRecords.length} onViewChange={setActiveView} />
             </ResponsivePanelDialog>
             <ResponsivePanelDialog label="参数" title="参数与任务" side="right">
               <Inspector
                 className="h-full border-l-0 p-0 pt-0"
                 config={config}
                 status={status}
-                logs={logs}
+                recentRuns={recentRuns}
+                isRefreshing={runHistoryQuery.isFetching}
                 currentAspectRatio={currentAspectRatio}
                 frameCount={currentFrameCount}
                 onConfigChange={(field, value) => setConfig((current) => ({ ...current, [field]: value }))}
                 onSaveConfig={() => saveMutation.mutate(gatherConfig(config))}
-                onClearLogs={() => setLogs([])}
+                onRefreshHistory={() => runHistoryQuery.refetch()}
+                onRunSelect={handleRunSelect}
               />
             </ResponsivePanelDialog>
-            <PromptAssistant />
-            <button type="button" className="control-button" onClick={() => setPrompt("")}>
-              清空
-            </button>
+            {activeView === "studio" ? (
+              <>
+                <PromptAssistant />
+                <button type="button" className="control-button" onClick={() => setPrompt("")}>
+                  清空
+                </button>
+              </>
+            ) : null}
           </div>
         </header>
 
-        <div className="grid min-h-0 gap-4 xl:grid-rows-[minmax(360px,1fr)_auto] xl:gap-5">
-          <motion.section
-            className="panel-surface min-h-[320px] p-3 sm:min-h-[400px] xl:min-h-0"
-            aria-label="视频预览"
-            initial={{ opacity: 0, y: 8 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.24 }}
-          >
-            <div className="grid h-full min-h-[280px] overflow-hidden rounded-agnes border border-agnes-line bg-black/30 sm:min-h-[360px]">
-              <PreviewStage isGenerating={generateMutation.isPending} result={result} />
-            </div>
-          </motion.section>
+        {activeView === "studio" ? (
+          <div className="grid min-h-0 gap-4 xl:grid-rows-[minmax(360px,1fr)_auto] xl:gap-5">
+            <motion.section
+              className="panel-surface min-h-[320px] p-3 sm:min-h-[400px] xl:min-h-0"
+              aria-label="视频预览"
+              initial={{ opacity: 0, y: 8 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.24 }}
+            >
+              <div className="grid h-full min-h-[280px] overflow-hidden rounded-agnes border border-agnes-line bg-black/30 sm:min-h-[360px]">
+                <PreviewStage isGenerating={generateMutation.isPending} result={result} />
+              </div>
+            </motion.section>
 
-          <PromptDock
-            prompt={prompt}
-            onPromptChange={setPrompt}
-            isGenerating={generateMutation.isPending}
-            onGenerate={handleGenerate}
-            promptLength={prompt.trim().length}
+            <PromptDock
+              prompt={prompt}
+              onPromptChange={setPrompt}
+              isGenerating={generateMutation.isPending}
+              onGenerate={handleGenerate}
+              promptLength={prompt.trim().length}
+            />
+          </div>
+        ) : (
+          <HistoryView
+            records={runRecords}
+            filter={historyFilter}
+            isLoading={runHistoryQuery.isLoading}
+            onFilterChange={setHistoryFilter}
+            onRefresh={() => runHistoryQuery.refetch()}
+            onRunSelect={handleRunSelect}
           />
-        </div>
+        )}
       </section>
 
       <Inspector
         className="hidden xl:grid"
         config={config}
         status={status}
-        logs={logs}
+        recentRuns={recentRuns}
+        isRefreshing={runHistoryQuery.isFetching}
         currentAspectRatio={currentAspectRatio}
         frameCount={currentFrameCount}
         onConfigChange={(field, value) => setConfig((current) => ({ ...current, [field]: value }))}
         onSaveConfig={() => saveMutation.mutate(gatherConfig(config))}
-        onClearLogs={() => setLogs([])}
+        onRefreshHistory={() => runHistoryQuery.refetch()}
+        onRunSelect={handleRunSelect}
       />
 
     </main>
@@ -228,7 +266,19 @@ export function App() {
 }
 
 /** Renders the left product navigation rail from the selected prototype. */
-function StudioRail({ className = "" }: { className?: string }) {
+function StudioRail({
+  className = "",
+  activeView,
+  historyCount,
+  onViewChange,
+}: {
+  className?: string;
+  activeView: ActiveView;
+  historyCount: number;
+  onViewChange: (view: ActiveView) => void;
+}) {
+  const activeItem = activeView === "history" ? "历史记录" : "Text to Video";
+
   return (
     <aside className={`col-start-1 grid min-h-0 grid-rows-[auto_minmax(0,1fr)_auto] gap-7 border-r border-agnes-line bg-agnes-rail px-5 py-6 ${className}`}>
       <div className="flex items-center gap-3">
@@ -240,8 +290,27 @@ function StudioRail({ className = "" }: { className?: string }) {
       </div>
 
       <nav className="grid content-start gap-7 overflow-y-auto" aria-label="主导航">
-        <RailGroup title="创作" items={["Text to Video", "Image to Video", "我的素材"]} active="Text to Video" />
-        <RailGroup title="任务" items={["任务队列", "历史记录"]} badges={{ 任务队列: "2", 历史记录: "12" }} />
+        <RailGroup
+          title="创作"
+          items={["Text to Video", "Image to Video", "我的素材"]}
+          active={activeItem}
+          onItemSelect={(item) => {
+            if (item === "Text to Video") {
+              onViewChange("studio");
+            }
+          }}
+        />
+        <RailGroup
+          title="任务"
+          items={["任务队列", "历史记录"]}
+          active={activeItem}
+          badges={{ 任务队列: "2", 历史记录: String(historyCount) }}
+          onItemSelect={(item) => {
+            if (item === "历史记录") {
+              onViewChange("history");
+            }
+          }}
+        />
       </nav>
 
       <button type="button" className="grid min-h-14 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-3 rounded-agnes border border-agnes-line bg-agnes-raised px-3 text-left">
@@ -299,7 +368,19 @@ function AppLogo({ className }: { className: string }) {
 }
 
 /** Renders one navigation group in the left rail. */
-function RailGroup({ title, items, active, badges }: { title: string; items: string[]; active?: string; badges?: Record<string, string> }) {
+function RailGroup({
+  title,
+  items,
+  active,
+  badges,
+  onItemSelect,
+}: {
+  title: string;
+  items: string[];
+  active?: string;
+  badges?: Record<string, string>;
+  onItemSelect?: (item: string) => void;
+}) {
   return (
     <section className="grid gap-2">
       <h3 className="m-0 text-xs font-bold text-slate-300">{title}</h3>
@@ -313,6 +394,7 @@ function RailGroup({ title, items, active, badges }: { title: string; items: str
                 : "border-transparent text-slate-300 hover:border-agnes-line hover:bg-agnes-soft/60"
             }`}
             key={item}
+            onClick={() => onItemSelect?.(item)}
           >
             <span>{item}</span>
             {badges?.[item] ? <em className="rounded-full border border-agnes-warm/60 px-2 text-xs not-italic text-amber-200">{badges[item]}</em> : null}
@@ -450,25 +532,29 @@ interface InspectorProps {
   className?: string;
   config: ProviderConfig;
   status: { text: string; tone: StatusTone };
-  logs: LogEntry[];
+  recentRuns: VideoRunRecord[];
+  isRefreshing: boolean;
   currentAspectRatio: string;
   frameCount: number;
   onConfigChange: (field: keyof ProviderConfig, value: string) => void;
   onSaveConfig: () => void;
-  onClearLogs: () => void;
+  onRefreshHistory: () => void;
+  onRunSelect: (record: VideoRunRecord) => void;
 }
 
-/** Renders creator settings, task status, logs, and advanced provider dialog. */
+/** Renders creator settings, task status, recent history, and provider dialog. */
 function Inspector({
   className = "",
   config,
   status,
-  logs,
+  recentRuns,
+  isRefreshing,
   currentAspectRatio,
   frameCount,
   onConfigChange,
   onSaveConfig,
-  onClearLogs,
+  onRefreshHistory,
+  onRunSelect,
 }: InspectorProps) {
   const studio = useStore(studioStore);
 
@@ -504,22 +590,33 @@ function Inspector({
         <ModelSelect value={config.model} onChange={(value) => onConfigChange("model", value)} />
       </section>
 
-      <TaskActivityPanel status={status} logs={logs} frameCount={frameCount} onClearLogs={onClearLogs} />
+      <TaskActivityPanel
+        status={status}
+        recentRuns={recentRuns}
+        isRefreshing={isRefreshing}
+        frameCount={frameCount}
+        onRefreshHistory={onRefreshHistory}
+        onRunSelect={onRunSelect}
+      />
     </aside>
   );
 }
 
-/** Consolidates task health, quota, and log feedback into one inspector surface. */
+/** Consolidates task health, quota, and recent persisted runs into one inspector surface. */
 function TaskActivityPanel({
   status,
-  logs,
+  recentRuns,
+  isRefreshing,
   frameCount,
-  onClearLogs,
+  onRefreshHistory,
+  onRunSelect,
 }: {
   status: { text: string; tone: StatusTone };
-  logs: LogEntry[];
+  recentRuns: VideoRunRecord[];
+  isRefreshing: boolean;
   frameCount: number;
-  onClearLogs: () => void;
+  onRefreshHistory: () => void;
+  onRunSelect: (record: VideoRunRecord) => void;
 }) {
   const statusColor = status.tone === "error" ? "text-red-300" : status.tone === "ok" ? "text-emerald-300" : "text-amber-300";
 
@@ -527,8 +624,8 @@ function TaskActivityPanel({
     <section className="panel-surface grid min-h-0 grid-rows-[auto_auto_minmax(0,1fr)] gap-4 p-4">
       <div className="flex items-center justify-between gap-3">
         <h3 className="m-0 text-lg font-bold text-agnes-strong">任务状态</h3>
-        <button type="button" className="control-button min-h-8 px-3 text-xs" onClick={onClearLogs}>
-          清空日志
+        <button type="button" className="control-button min-h-8 px-3 text-xs" onClick={onRefreshHistory}>
+          {isRefreshing ? "刷新中" : "刷新"}
         </button>
       </div>
 
@@ -556,24 +653,21 @@ function TaskActivityPanel({
 
       <div className="grid min-h-0 grid-rows-[auto_minmax(0,1fr)] gap-2">
         <div className="flex items-center justify-between gap-3">
-          <strong className="text-sm text-agnes-strong">日志</strong>
-          {logs.length === 0 ? <span className="text-xs text-agnes-muted">等待任务开始</span> : null}
+          <strong className="text-sm text-agnes-strong">最近记录</strong>
+          {recentRuns.length === 0 ? <span className="text-xs text-agnes-muted">暂无历史</span> : null}
         </div>
-        {logs.length > 0 ? (
-          <ol className="grid content-start gap-3 overflow-y-auto pl-4 text-xs">
+        {recentRuns.length > 0 ? (
+          <ol className="grid content-start gap-3 overflow-y-auto text-xs">
             <AnimatePresence initial={false}>
-              {logs.map((entry) => (
+              {recentRuns.map((entry) => (
                 <motion.li
-                  className={`relative grid gap-1 before:absolute before:-left-4 before:top-1 before:size-2 before:rounded-full ${
-                    entry.tone === "error" ? "before:bg-red-400" : entry.tone === "ok" ? "before:bg-emerald-400" : "before:bg-agnes-blue"
-                  }`}
-                  key={entry.id}
+                  className="grid gap-2"
+                  key={entry.run_uid}
                   initial={{ opacity: 0, x: 8 }}
                   animate={{ opacity: 1, x: 0 }}
                   exit={{ opacity: 0, x: -8 }}
                 >
-                  <time className="text-agnes-muted">{entry.time}</time>
-                  <span>{entry.text}</span>
+                  <RunRecordButton record={entry} compact onSelect={onRunSelect} />
                 </motion.li>
               ))}
             </AnimatePresence>
@@ -581,6 +675,92 @@ function TaskActivityPanel({
         ) : null}
       </div>
     </section>
+  );
+}
+
+/** Renders the full persisted history view in the main workspace area. */
+function HistoryView({
+  records,
+  filter,
+  isLoading,
+  onFilterChange,
+  onRefresh,
+  onRunSelect,
+}: {
+  records: VideoRunRecord[];
+  filter: HistoryFilter;
+  isLoading: boolean;
+  onFilterChange: (filter: HistoryFilter) => void;
+  onRefresh: () => void;
+  onRunSelect: (record: VideoRunRecord) => void;
+}) {
+  const filteredRecords = records.filter((record) => filter === "all" || record.status === filter);
+  const filters: Array<{ value: HistoryFilter; label: string }> = [
+    { value: "all", label: "全部" },
+    { value: "completed", label: "完成" },
+    { value: "failed", label: "失败" },
+    { value: "running", label: "运行中" },
+  ];
+
+  return (
+    <section className="panel-surface grid min-h-[520px] grid-rows-[auto_minmax(0,1fr)] gap-4 p-4 xl:min-h-0" aria-label="历史记录列表">
+      <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
+        <div className="flex flex-wrap gap-2">
+          {filters.map((item) => (
+            <button type="button" className="segmented-button" data-active={filter === item.value} key={item.value} onClick={() => onFilterChange(item.value)}>
+              {item.label}
+            </button>
+          ))}
+        </div>
+        <button type="button" className="control-button" onClick={onRefresh}>
+          刷新
+        </button>
+      </div>
+
+      <div className="min-h-0 overflow-y-auto">
+        {isLoading ? <p className="m-0 text-sm text-agnes-muted">加载中</p> : null}
+        {!isLoading && filteredRecords.length === 0 ? <p className="m-0 text-sm text-agnes-muted">暂无匹配记录</p> : null}
+        {filteredRecords.length > 0 ? (
+          <ol className="grid gap-3">
+            {filteredRecords.map((record) => (
+              <li key={record.run_uid}>
+                <RunRecordButton record={record} onSelect={onRunSelect} />
+              </li>
+            ))}
+          </ol>
+        ) : null}
+      </div>
+    </section>
+  );
+}
+
+/** Renders a selectable persisted run record for history and recent lists. */
+function RunRecordButton({
+  record,
+  compact = false,
+  onSelect,
+}: {
+  record: VideoRunRecord;
+  compact?: boolean;
+  onSelect: (record: VideoRunRecord) => void;
+}) {
+  return (
+    <button
+      type="button"
+      className={`grid w-full gap-2 rounded-agnes border border-agnes-line bg-black/20 text-left transition hover:border-agnes-cyan/60 hover:bg-agnes-soft/55 ${
+        compact ? "p-3" : "p-4"
+      }`}
+      onClick={() => onSelect(record)}
+    >
+      <span className="flex items-center justify-between gap-3">
+        <span className={`rounded-full border px-2 py-0.5 text-xs ${statusBadgeClass(record.status)}`}>{statusLabel(record.status)}</span>
+        <time className="text-xs text-agnes-muted">{formatRunTime(record.updated_at)}</time>
+      </span>
+      <strong className={`${compact ? "line-clamp-2 text-xs" : "line-clamp-2 text-sm"} font-semibold text-agnes-strong`}>{promptSummary(record.prompt)}</strong>
+      <span className="text-xs leading-5 text-agnes-muted">{parameterSummary(record)}</span>
+      {record.status === "completed" ? <span className="text-xs text-emerald-300">{record.video_url ? "结果可预览" : "无结果链接"}</span> : null}
+      {record.status === "failed" ? <span className="line-clamp-2 text-xs text-red-300">{record.error_message || "任务失败"}</span> : null}
+    </button>
   );
 }
 
@@ -734,6 +914,65 @@ function gatherConfig(config: ProviderConfig): ProviderConfig {
 /** Converts form-like values into integers without leaking NaN through IPC. */
 function safeInteger(value: number | string): number {
   return Number.parseInt(String(value), 10) || 0;
+}
+
+/** Maps persisted status codes to compact Chinese labels. */
+function statusLabel(status: string): string {
+  if (status === "completed") {
+    return "完成";
+  }
+  if (status === "failed") {
+    return "失败";
+  }
+  if (status === "running") {
+    return "运行中";
+  }
+  if (status === "queued") {
+    return "排队中";
+  }
+  if (status === "cancelled") {
+    return "已取消";
+  }
+  return status || "未知";
+}
+
+/** Returns a status badge class without exposing storage values as UI styling. */
+function statusBadgeClass(status: string): string {
+  if (status === "completed") {
+    return "border-emerald-400/45 bg-emerald-400/10 text-emerald-200";
+  }
+  if (status === "failed") {
+    return "border-red-400/45 bg-red-400/10 text-red-200";
+  }
+  if (status === "running") {
+    return "border-amber-300/45 bg-amber-300/10 text-amber-100";
+  }
+  return "border-agnes-line bg-agnes-soft/40 text-agnes-muted";
+}
+
+/** Formats persisted SQLite timestamps while tolerating older raw values. */
+function formatRunTime(value: string): string {
+  const parsed = Date.parse(value);
+  if (!Number.isNaN(parsed)) {
+    return new Date(parsed).toLocaleString([], {
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+  }
+  return value;
+}
+
+/** Keeps long prompts scannable in compact history cards. */
+function promptSummary(prompt: string): string {
+  const summary = prompt.trim();
+  return summary || "无提示词";
+}
+
+/** Summarizes generation settings copied from the persisted run record. */
+function parameterSummary(record: VideoRunRecord): string {
+  return `${record.width}x${record.height} · ${record.num_frames} 帧 · ${record.frame_rate} FPS · ${record.model}`;
 }
 
 /** Normalizes command errors into a visible status string for the renderer. */
