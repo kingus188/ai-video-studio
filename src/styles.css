@@ -76,7 +76,4 @@
     @apply min-h-28 rounded-agnes border border-agnes-line bg-black/25 px-4 py-3 text-sm leading-7 text-agnes-ink;
   }
 
-  .shiki {
-    @apply overflow-hidden rounded-agnes border border-agnes-line bg-black/30 p-3 text-xs leading-5;
-  }
 }

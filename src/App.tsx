@@ -3,7 +3,7 @@
  *
  * This screen implements the selected prototype with React Router-compatible
  * React, Tailwind CSS, TanStack Store/Query, Radix UI, Floating UI, Framer
- * Motion, Lexical, Shiki, react-intl, and the existing Tauri command boundary.
+ * Motion, Lexical, react-intl, and the existing Tauri command boundary.
  */
 
 import * as Dialog from "@radix-ui/react-dialog";
@@ -19,12 +19,8 @@ import { LexicalErrorBoundary } from "@lexical/react/LexicalErrorBoundary";
 import { HistoryPlugin } from "@lexical/react/LexicalHistoryPlugin";
 import { OnChangePlugin } from "@lexical/react/LexicalOnChangePlugin";
 import { PlainTextPlugin } from "@lexical/react/LexicalPlainTextPlugin";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { useIntl } from "react-intl";
-import { createHighlighterCore } from "shiki/core";
-import { createJavaScriptRegexEngine } from "shiki/engine/javascript";
-import jsonLanguage from "@shikijs/langs/json";
-import githubDarkTheme from "@shikijs/themes/github-dark";
 import agnesIconUrl from "@/assets/agnes-ai-video-icon.png";
 import { generateAgnesVideo, loadProviderConfig, saveProviderConfig } from "@/lib/desktop-ipc";
 import {
@@ -74,7 +70,6 @@ export function App() {
   const [result, setResult] = useState<VideoGenerationResult | null>(null);
   const [status, setStatus] = useState<{ text: string; tone: StatusTone }>({ text: "就绪", tone: "ok" });
   const [logs, setLogs] = useState<LogEntry[]>([]);
-  const [highlightedPayload, setHighlightedPayload] = useState("");
 
   const providerQuery = useQuery({
     queryKey: ["provider-config"],
@@ -130,30 +125,6 @@ export function App() {
 
   const currentAspectRatio = aspectRatioLabel(studio);
   const currentFrameCount = frameCount(studio);
-  const payloadPreview = useMemo(() => {
-    return {
-      model: config.model,
-      prompt,
-      width: studio.width,
-      height: studio.height,
-      num_frames: currentFrameCount,
-      frame_rate: studio.frameRate,
-    };
-  }, [config.model, currentFrameCount, prompt, studio.frameRate, studio.height, studio.width]);
-
-  useEffect(() => {
-    let cancelled = false;
-
-    highlightJson(JSON.stringify(payloadPreview, null, 2)).then((html) => {
-      if (!cancelled) {
-        setHighlightedPayload(html);
-      }
-    });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [payloadPreview]);
 
   /** Appends an event to the run log shown in the right inspector. */
   function addLog(text: string, tone: StatusTone = "info") {
@@ -184,16 +155,32 @@ export function App() {
   }
 
   return (
-    <main className="grid h-screen min-h-[760px] grid-cols-[292px_minmax(640px,1fr)_332px] grid-rows-[minmax(0,1fr)_50px] overflow-hidden bg-agnes-canvas/90 text-agnes-ink">
-      <StudioRail />
+    <main className="grid h-dvh grid-cols-1 overflow-y-auto overflow-x-hidden bg-agnes-canvas/90 text-agnes-ink xl:h-screen xl:min-h-[760px] xl:grid-cols-[292px_minmax(640px,1fr)_332px] xl:overflow-hidden">
+      <StudioRail className="hidden xl:grid" />
 
-      <section className="grid min-h-0 grid-rows-[auto_minmax(0,1fr)] gap-5 px-6 py-7" aria-label="文本生成视频工作台">
-        <header className="flex items-start justify-between gap-5">
+      <section className="grid min-h-0 grid-rows-[auto_auto] gap-4 px-4 py-5 md:px-6 md:py-7 xl:grid-rows-[auto_minmax(0,1fr)] xl:gap-5" aria-label="文本生成视频工作台">
+        <header className="flex flex-col gap-4 md:flex-row md:items-start md:justify-between md:gap-5">
           <div>
-            <h1 className="text-3xl font-extrabold text-agnes-strong">{intl.formatMessage({ id: "workflow.textToVideo" })}</h1>
+            <h1 className="text-2xl font-extrabold text-agnes-strong sm:text-3xl">{intl.formatMessage({ id: "workflow.textToVideo" })}</h1>
             <p className="mt-1 text-sm text-agnes-muted">{intl.formatMessage({ id: "workflow.subtitle" })}</p>
           </div>
-          <div className="flex gap-3">
+          <div className="flex flex-wrap gap-3">
+            <ResponsivePanelDialog label="菜单" title="导航菜单" side="left">
+              <StudioRail className="h-full border-r-0" />
+            </ResponsivePanelDialog>
+            <ResponsivePanelDialog label="参数" title="参数与任务" side="right">
+              <Inspector
+                className="h-full border-l-0 p-0 pt-0"
+                config={config}
+                status={status}
+                logs={logs}
+                currentAspectRatio={currentAspectRatio}
+                frameCount={currentFrameCount}
+                onConfigChange={(field, value) => setConfig((current) => ({ ...current, [field]: value }))}
+                onSaveConfig={() => saveMutation.mutate(gatherConfig(config))}
+                onClearLogs={() => setLogs([])}
+              />
+            </ResponsivePanelDialog>
             <PromptAssistant />
             <button type="button" className="control-button" onClick={() => setPrompt("")}>
               清空
@@ -201,15 +188,15 @@ export function App() {
           </div>
         </header>
 
-        <div className="grid min-h-0 grid-rows-[minmax(360px,1fr)_auto] gap-5">
+        <div className="grid min-h-0 gap-4 xl:grid-rows-[minmax(360px,1fr)_auto] xl:gap-5">
           <motion.section
-            className="panel-surface min-h-0 p-3"
+            className="panel-surface min-h-[320px] p-3 sm:min-h-[400px] xl:min-h-0"
             aria-label="视频预览"
             initial={{ opacity: 0, y: 8 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: 0.24 }}
           >
-            <div className="grid h-full min-h-[360px] overflow-hidden rounded-agnes border border-agnes-line bg-black/30">
+            <div className="grid h-full min-h-[280px] overflow-hidden rounded-agnes border border-agnes-line bg-black/30 sm:min-h-[360px]">
               <PreviewStage isGenerating={generateMutation.isPending} result={result} />
             </div>
           </motion.section>
@@ -225,39 +212,25 @@ export function App() {
       </section>
 
       <Inspector
+        className="hidden xl:grid"
         config={config}
         status={status}
         logs={logs}
         currentAspectRatio={currentAspectRatio}
         frameCount={currentFrameCount}
-        highlightedPayload={highlightedPayload}
         onConfigChange={(field, value) => setConfig((current) => ({ ...current, [field]: value }))}
         onSaveConfig={() => saveMutation.mutate(gatherConfig(config))}
         onClearLogs={() => setLogs([])}
       />
 
-      <footer className="col-start-2 flex items-center gap-10 border-t border-agnes-line px-6 text-xs text-agnes-muted">
-        <span>
-          服务器状态 <strong className="ml-1 text-emerald-300">正常</strong>
-        </span>
-        <span>
-          今日生成 <strong className="ml-1 text-agnes-strong">12 / 200</strong>
-        </span>
-        <span>
-          积分余额 <strong className="ml-1 text-agnes-strong">1,240</strong>
-        </span>
-        <button type="button" className="control-button ml-auto min-h-8 px-3 text-xs">
-          帮助中心
-        </button>
-      </footer>
     </main>
   );
 }
 
 /** Renders the left product navigation rail from the selected prototype. */
-function StudioRail() {
+function StudioRail({ className = "" }: { className?: string }) {
   return (
-    <aside className="col-start-1 row-span-2 grid min-h-0 grid-rows-[auto_minmax(0,1fr)_auto] gap-7 border-r border-agnes-line bg-agnes-rail px-5 py-6">
+    <aside className={`col-start-1 grid min-h-0 grid-rows-[auto_minmax(0,1fr)_auto] gap-7 border-r border-agnes-line bg-agnes-rail px-5 py-6 ${className}`}>
       <div className="flex items-center gap-3">
         <AppLogo className="size-9" />
         <div>
@@ -269,7 +242,6 @@ function StudioRail() {
       <nav className="grid content-start gap-7 overflow-y-auto" aria-label="主导航">
         <RailGroup title="创作" items={["Text to Video", "Image to Video", "我的素材"]} active="Text to Video" />
         <RailGroup title="任务" items={["任务队列", "历史记录"]} badges={{ 任务队列: "2", 历史记录: "12" }} />
-        <RailGroup title="设置" items={["模型与渲染设置", "系统设置"]} />
       </nav>
 
       <button type="button" className="grid min-h-14 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-3 rounded-agnes border border-agnes-line bg-agnes-raised px-3 text-left">
@@ -281,6 +253,43 @@ function StudioRail() {
         <span aria-hidden="true">›</span>
       </button>
     </aside>
+  );
+}
+
+/** Opens a collapsed side panel from smaller windows without duplicating page routes. */
+function ResponsivePanelDialog({
+  label,
+  title,
+  side,
+  children,
+}: {
+  label: string;
+  title: string;
+  side: "left" | "right";
+  children: ReactNode;
+}) {
+  const positionClass = side === "left" ? "left-3 sm:left-4" : "right-3 sm:right-4";
+
+  return (
+    <Dialog.Root>
+      <Dialog.Trigger asChild>
+        <button type="button" className="control-button xl:hidden">
+          {label}
+        </button>
+      </Dialog.Trigger>
+      <Dialog.Portal>
+        <Dialog.Overlay className="fixed inset-0 z-40 bg-black/65" />
+        <Dialog.Content
+          className={`panel-surface fixed bottom-3 top-3 z-50 grid w-[min(388px,calc(100vw-24px))] grid-rows-[auto_minmax(0,1fr)] overflow-hidden p-4 sm:bottom-4 sm:top-4 sm:w-[min(420px,calc(100vw-32px))] ${positionClass}`}
+        >
+          <div className="mb-4 flex items-center justify-between gap-3">
+            <Dialog.Title className="m-0 text-lg font-bold text-agnes-strong">{title}</Dialog.Title>
+            <Dialog.Close className="control-button min-h-8 px-3 text-xs">关闭</Dialog.Close>
+          </div>
+          <div className="min-h-0 overflow-y-auto">{children}</div>
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
   );
 }
 
@@ -325,15 +334,15 @@ function PreviewStage({ isGenerating, result }: { isGenerating: boolean; result:
       ) : (
         <div className="grid place-items-center bg-[radial-gradient(circle_at_center,rgba(46,125,246,0.16),transparent_42%)] px-6 text-center">
           <div className="max-w-xl">
-            <div className="mx-auto mb-5 grid size-20 place-items-center rounded-2xl border border-dashed border-slate-400/30 text-2xl text-slate-300">▶</div>
-            <h2 className="m-0 text-3xl font-extrabold text-agnes-strong">{isGenerating ? "正在生成视频" : "等待第一条视频"}</h2>
+            <div className="mx-auto mb-4 grid size-16 place-items-center rounded-2xl border border-dashed border-slate-400/30 text-xl text-slate-300 sm:mb-5 sm:size-20 sm:text-2xl">▶</div>
+            <h2 className="m-0 text-2xl font-extrabold text-agnes-strong sm:text-3xl">{isGenerating ? "正在生成视频" : "等待第一条视频"}</h2>
             <p className="mt-3 text-sm leading-7 text-agnes-muted">
               {isGenerating ? "任务已提交，生成完成后会自动出现在这里。" : "在下方输入创意描述，选择参数，然后点击“生成视频”。"}
             </p>
           </div>
         </div>
       )}
-      <div className="grid grid-cols-[auto_auto_minmax(90px,1fr)_auto_auto] items-center gap-4 border-t border-agnes-line bg-black/40 px-5 text-sm text-slate-300">
+      <div className="grid grid-cols-[auto_auto_minmax(42px,1fr)_auto_auto] items-center gap-2 border-t border-agnes-line bg-black/40 px-3 text-xs text-slate-300 sm:gap-4 sm:px-5 sm:text-sm">
         <span className="h-0 w-0 border-y-[10px] border-l-[15px] border-y-transparent border-l-white" aria-hidden="true" />
         <span>00:00 / 00:00</span>
         <span className="h-1 rounded-full bg-white/20" />
@@ -370,7 +379,7 @@ function PromptDock({ prompt, promptLength, isGenerating, onPromptChange, onGene
 
       <PromptEditor value={prompt} onChange={onPromptChange} />
 
-      <div className="grid grid-cols-[repeat(5,minmax(110px,1fr))_44px] gap-3">
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-[repeat(5,minmax(110px,1fr))_44px]">
         {PROMPT_CHIPS.map((chip) => (
           <button type="button" className="min-h-14 rounded-agnes border border-agnes-line bg-agnes-soft/70 px-3 text-left text-sm" key={`${chip.group}-${chip.value}`}>
             <span className="mb-1 block text-xs text-agnes-muted">{chip.group}</span>
@@ -382,8 +391,8 @@ function PromptDock({ prompt, promptLength, isGenerating, onPromptChange, onGene
         </button>
       </div>
 
-      <div className="flex items-center justify-between gap-3">
-        <div className="flex gap-3">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex flex-wrap gap-3">
           <button type="button" className="control-button">
             随机灵感
           </button>
@@ -393,7 +402,7 @@ function PromptDock({ prompt, promptLength, isGenerating, onPromptChange, onGene
         </div>
         <button
           type="button"
-          className="min-h-14 min-w-56 rounded-agnes bg-gradient-to-br from-agnes-cyan via-agnes-blue to-agnes-violet px-7 text-base font-extrabold text-white shadow-lg shadow-blue-950/40 disabled:cursor-not-allowed disabled:opacity-55"
+          className="min-h-14 w-full rounded-agnes bg-gradient-to-br from-agnes-cyan via-agnes-blue to-agnes-violet px-7 text-base font-extrabold text-white shadow-lg shadow-blue-950/40 disabled:cursor-not-allowed disabled:opacity-55 sm:w-auto sm:min-w-56"
           disabled={isGenerating || prompt.trim().length === 0}
           onClick={onGenerate}
         >
@@ -438,12 +447,12 @@ function PromptEditor({ value, onChange }: { value: string; onChange: (value: st
 }
 
 interface InspectorProps {
+  className?: string;
   config: ProviderConfig;
   status: { text: string; tone: StatusTone };
   logs: LogEntry[];
   currentAspectRatio: string;
   frameCount: number;
-  highlightedPayload: string;
   onConfigChange: (field: keyof ProviderConfig, value: string) => void;
   onSaveConfig: () => void;
   onClearLogs: () => void;
@@ -451,12 +460,12 @@ interface InspectorProps {
 
 /** Renders creator settings, task status, logs, and advanced provider dialog. */
 function Inspector({
+  className = "",
   config,
   status,
   logs,
   currentAspectRatio,
   frameCount,
-  highlightedPayload,
   onConfigChange,
   onSaveConfig,
   onClearLogs,
@@ -464,7 +473,7 @@ function Inspector({
   const studio = useStore(studioStore);
 
   return (
-    <aside className="col-start-3 row-span-2 grid min-h-0 grid-rows-[auto_auto_auto_minmax(0,1fr)] gap-4 border-l border-agnes-line bg-agnes-rail/90 p-4 pt-7">
+    <aside className={`col-start-3 grid min-h-0 grid-rows-[auto_auto_minmax(0,1fr)] gap-4 border-l border-agnes-line bg-agnes-rail/90 p-4 pt-7 ${className}`}>
       <div className="flex min-h-10 items-center justify-between">
         <h2 className="m-0 text-lg font-bold text-agnes-strong">渲染设置</h2>
         <SettingsDialog config={config} onConfigChange={onConfigChange} onSaveConfig={onSaveConfig} />
@@ -495,29 +504,65 @@ function Inspector({
         <ModelSelect value={config.model} onChange={(value) => onConfigChange("model", value)} />
       </section>
 
-      <section className="panel-surface grid gap-3 p-4">
-        <h3 className="m-0 text-lg font-bold text-agnes-strong">状态概览</h3>
-        <SummaryRow label="模式" value="Text to Video" />
-        <SummaryRow label="预计时长" value="约 2-4 分钟" />
-        <SummaryRow label="帧数" value={`${frameCount}`} />
-        <SummaryRow label="预计完成" value={status.tone === "info" ? "处理中" : "--"} />
-        <p className={`border-t border-agnes-line pt-3 text-xs leading-6 ${status.tone === "error" ? "text-red-300" : status.tone === "ok" ? "text-emerald-300" : "text-amber-300"}`}>
-          {status.text}
-        </p>
-      </section>
+      <TaskActivityPanel status={status} logs={logs} frameCount={frameCount} onClearLogs={onClearLogs} />
+    </aside>
+  );
+}
 
-      <section className="panel-surface grid min-h-0 grid-rows-[auto_auto_minmax(0,1fr)] gap-3 p-4">
-        <div className="flex items-center justify-between">
-          <h3 className="m-0 text-lg font-bold text-agnes-strong">运行日志</h3>
-          <button type="button" className="control-button min-h-8 px-3 text-xs" onClick={onClearLogs}>
-            清空
-          </button>
+/** Consolidates task health, quota, and log feedback into one inspector surface. */
+function TaskActivityPanel({
+  status,
+  logs,
+  frameCount,
+  onClearLogs,
+}: {
+  status: { text: string; tone: StatusTone };
+  logs: LogEntry[];
+  frameCount: number;
+  onClearLogs: () => void;
+}) {
+  const statusColor = status.tone === "error" ? "text-red-300" : status.tone === "ok" ? "text-emerald-300" : "text-amber-300";
+
+  return (
+    <section className="panel-surface grid min-h-0 grid-rows-[auto_auto_minmax(0,1fr)] gap-4 p-4">
+      <div className="flex items-center justify-between gap-3">
+        <h3 className="m-0 text-lg font-bold text-agnes-strong">任务状态</h3>
+        <button type="button" className="control-button min-h-8 px-3 text-xs" onClick={onClearLogs}>
+          清空日志
+        </button>
+      </div>
+
+      <div className="grid gap-2 rounded-agnes border border-agnes-line bg-black/20 p-3">
+        <div className="grid grid-cols-2 gap-2">
+          <span className="grid gap-1 rounded-md bg-black/20 p-2">
+            <span className="text-xs text-agnes-muted">服务器</span>
+            <strong className="text-sm text-agnes-strong">正常</strong>
+          </span>
+          <span className="grid gap-1 rounded-md bg-black/20 p-2">
+            <span className="text-xs text-agnes-muted">今日生成</span>
+            <strong className="text-sm text-agnes-strong">12 / 200</strong>
+          </span>
+          <span className="grid gap-1 rounded-md bg-black/20 p-2">
+            <span className="text-xs text-agnes-muted">积分余额</span>
+            <strong className="text-sm text-agnes-strong">1,240</strong>
+          </span>
+          <span className="grid gap-1 rounded-md bg-black/20 p-2">
+            <span className="text-xs text-agnes-muted">帧数</span>
+            <strong className="text-sm text-agnes-strong">{frameCount}</strong>
+          </span>
         </div>
-        {highlightedPayload ? <div className="max-h-36 overflow-hidden" dangerouslySetInnerHTML={{ __html: highlightedPayload }} /> : null}
-        <ol className="grid content-start gap-3 overflow-y-auto pl-4 text-xs">
-          <AnimatePresence initial={false}>
-            {logs.length > 0 ? (
-              logs.map((entry) => (
+        <p className={`border-t border-agnes-line pt-3 text-xs leading-6 ${statusColor}`}>{status.text}</p>
+      </div>
+
+      <div className="grid min-h-0 grid-rows-[auto_minmax(0,1fr)] gap-2">
+        <div className="flex items-center justify-between gap-3">
+          <strong className="text-sm text-agnes-strong">日志</strong>
+          {logs.length === 0 ? <span className="text-xs text-agnes-muted">等待任务开始</span> : null}
+        </div>
+        {logs.length > 0 ? (
+          <ol className="grid content-start gap-3 overflow-y-auto pl-4 text-xs">
+            <AnimatePresence initial={false}>
+              {logs.map((entry) => (
                 <motion.li
                   className={`relative grid gap-1 before:absolute before:-left-4 before:top-1 before:size-2 before:rounded-full ${
                     entry.tone === "error" ? "before:bg-red-400" : entry.tone === "ok" ? "before:bg-emerald-400" : "before:bg-agnes-blue"
@@ -530,14 +575,12 @@ function Inspector({
                   <time className="text-agnes-muted">{entry.time}</time>
                   <span>{entry.text}</span>
                 </motion.li>
-              ))
-            ) : (
-              <li className="text-agnes-muted">等待任务开始</li>
-            )}
-          </AnimatePresence>
-        </ol>
-      </section>
-    </aside>
+              ))}
+            </AnimatePresence>
+          </ol>
+        ) : null}
+      </div>
+    </section>
   );
 }
 
@@ -679,16 +722,6 @@ function PromptAssistant() {
   );
 }
 
-/** Renders one labelled status row. */
-function SummaryRow({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="flex items-center justify-between gap-3">
-      <span className="text-sm text-agnes-muted">{label}</span>
-      <strong className="text-sm text-agnes-strong">{value}</strong>
-    </div>
-  );
-}
-
 /** Trims provider fields into the Rust struct shape expected by IPC. */
 function gatherConfig(config: ProviderConfig): ProviderConfig {
   return {
@@ -711,19 +744,4 @@ function errorMessage(error: unknown): string {
 /** Detects local browser previews where Tauri's invoke bridge is unavailable. */
 function isTauriPreviewUnavailable(error: unknown): boolean {
   return errorMessage(error).includes("reading 'invoke'");
-}
-
-const jsonHighlighter = createHighlighterCore({
-  themes: [githubDarkTheme],
-  langs: [jsonLanguage],
-  engine: createJavaScriptRegexEngine(),
-});
-
-/** Highlights the request preview with Shiki's narrow JSON-only highlighter. */
-async function highlightJson(source: string): Promise<string> {
-  const highlighter = await jsonHighlighter;
-  return highlighter.codeToHtml(source, {
-    lang: "json",
-    theme: "github-dark",
-  });
 }
